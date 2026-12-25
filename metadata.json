@@ -1,0 +1,6 @@
+{
+  "name": "DroidLink TV",
+  "description": "Low-latency wireless screen-mirroring receiver foundation for Samsung Smart TV (Tizen) and Android sender devices.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
