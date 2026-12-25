@@ -1,0 +1,119 @@
+name: Build DroidLink TV Web Artifact
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: droidlink-tv-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    name: Build Tizen Web Output (dist)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify required project files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for required in package.json tizen/config.xml index.html vite.config.ts; do
+            if [ ! -f "$required" ]; then
+              echo "::error::Missing required file: $required"
+              exit 1
+            fi
+          done
+          node -e "
+            const pkg = require('./package.json');
+            if (!pkg.scripts || !pkg.scripts['build:tizen']) {
+              console.error('::error::Missing build:tizen script in package.json');
+              process.exit(1);
+            }
+          "
+
+      - name: Detect existing lockfile
+        id: lockfile
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f "bun.lock" ] || [ -f "bun.lockb" ]; then
+            echo "manager=bun" >> "$GITHUB_OUTPUT"
+            echo "Detected Bun lockfile (bun.lock)."
+          elif [ -f "package-lock.json" ]; then
+            echo "manager=npm" >> "$GITHUB_OUTPUT"
+            echo "Detected npm lockfile (package-lock.json)."
+          else
+            echo "::error::No supported lockfile found. Expected bun.lock, bun.lockb, or package-lock.json."
+            exit 1
+          fi
+
+      - name: Set up Bun
+        if: steps.lockfile.outputs.manager == 'bun'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies using bun.lock
+        if: steps.lockfile.outputs.manager == 'bun'
+        run: bun install --frozen-lockfile
+
+      - name: Install dependencies using package-lock.json
+        if: steps.lockfile.outputs.manager == 'npm'
+        run: npm ci
+
+      - name: Type-check with TypeScript
+        run: npm run lint
+
+      - name: Build Tizen web bundle (build:tizen)
+        run: npm run build:tizen
+
+      - name: Copy tizen/config.xml into dist/
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -d "dist" ]; then
+            echo "::error::Expected build output directory 'dist/' was not created."
+            exit 1
+          fi
+          cp tizen/config.xml dist/config.xml
+
+      - name: Verify required build outputs exist
+        shell: bash
+        run: |
+          set -euo pipefail
+          for out_file in dist/index.html dist/config.xml; do
+            if [ ! -s "$out_file" ]; then
+              echo "::error::Required output file is missing or empty: $out_file"
+              exit 1
+            fi
+          done
+          if [ ! -d "dist/assets" ] || [ -z "$(ls -A dist/assets)" ]; then
+            echo "::error::Expected non-empty dist/assets directory."
+            exit 1
+          fi
+          if ! grep -q '\./assets/' dist/index.html; then
+            echo "::warning::dist/index.html may not use relative ./assets/ paths required by Tizen widgets."
+          fi
+          echo "Verified dist/ contents:"
+          ls -la dist dist/assets
+
+      - name: Upload web build artifact (not a signed .wgt)
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroidLink-TV-build
+          path: dist
+          if-no-files-found: error
+          retention-days: 30
