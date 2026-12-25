@@ -5,6 +5,12 @@ on:
     branches:
       - main
   workflow_dispatch:
+    inputs:
+      generate_lockfile:
+        description: "One-time helper: generate bun.lock if missing and upload it as an artifact"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -49,16 +55,24 @@ jobs:
       - name: Detect existing lockfile
         id: lockfile
         shell: bash
+        env:
+          GENERATE_LOCKFILE: ${{ inputs.generate_lockfile || false }}
         run: |
           set -euo pipefail
           if [ -f "bun.lock" ] || [ -f "bun.lockb" ]; then
             echo "manager=bun" >> "$GITHUB_OUTPUT"
-            echo "Detected Bun lockfile (bun.lock)."
+            echo "generate=false" >> "$GITHUB_OUTPUT"
+            echo "Detected Bun lockfile."
           elif [ -f "package-lock.json" ]; then
             echo "manager=npm" >> "$GITHUB_OUTPUT"
+            echo "generate=false" >> "$GITHUB_OUTPUT"
             echo "Detected npm lockfile (package-lock.json)."
+          elif [ "$GENERATE_LOCKFILE" = "true" ]; then
+            echo "manager=bun" >> "$GITHUB_OUTPUT"
+            echo "generate=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::No lockfile found in repository. Generating bun.lock because generate_lockfile=true was selected."
           else
-            echo "::error::No supported lockfile found. Expected bun.lock, bun.lockb, or package-lock.json."
+            echo "::error::No lockfile found in GitHub repository. This project uses Bun (bun.lock). Commit bun.lock to the repository root, or run this workflow manually once with 'generate_lockfile' checked to download it."
             exit 1
           fi
 
@@ -67,8 +81,27 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies using bun.lock
-        if: steps.lockfile.outputs.manager == 'bun'
+        if: steps.lockfile.outputs.manager == 'bun' && steps.lockfile.outputs.generate == 'false'
         run: bun install --frozen-lockfile
+
+      - name: Generate bun.lock and install dependencies (one-time)
+        if: steps.lockfile.outputs.manager == 'bun' && steps.lockfile.outputs.generate == 'true'
+        run: |
+          set -euo pipefail
+          bun install
+          if [ ! -s "bun.lock" ]; then
+            echo "::error::Expected bun.lock was not generated."
+            exit 1
+          fi
+
+      - name: Upload generated bun.lock for commit
+        if: steps.lockfile.outputs.generate == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: DroidLink-TV-bun-lock
+          path: bun.lock
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Install dependencies using package-lock.json
         if: steps.lockfile.outputs.manager == 'npm'
